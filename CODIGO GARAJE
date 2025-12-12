@@ -1,0 +1,228 @@
+#include <SoftwareSerial.h>
+SoftwareSerial BTserial(7, 8);   // Bluetooth: RX=7, TX=8
+
+#include <LiquidCrystal.h>
+const int rs = 12, en = 11, d4 = 5, d5 = 4, d6 = 3, d7 = 2;
+LiquidCrystal lcd(rs, en, d4, d5, d6, d7);
+
+#include <Servo.h>
+Servo servoMotor;
+
+const byte numChars = 20;        // Tamaño máximo del mensaje
+const byte parkingSize = 22;     // Número de plazas
+const byte matriculaSize = 8;    // 7 caracteres + '\0'
+
+char receivedChars[numChars];    // Mensaje recibido por Bluetooth
+boolean newData = false;         // Bandera de mensaje nuevo
+char parking[parkingSize][matriculaSize];  // Matriz del parking
+byte posicion;                   // Plaza encontrada
+
+// Prototipos de funciones (necesarios para PlatformIO)
+void mainFunction();
+void recvWithStartEndMarkers();
+void initializeParking();
+void findEmpty();
+void copyMatricula(char matricula[]);
+void getMatriculafromBT_IN(char matricula[]);
+void getMatriculafromBT_OUT(char matricula[]);
+void findposicionMatricula(char matricula[]);
+void emptyposicion();
+void printParkingStatus();
+void imprime_IN(char matricula[]);
+void imprime_OUT(char matricula[]);
+void imprime_default();
+void mover_barrera();
+
+void setup() {
+  Serial.begin(9600);
+  Serial.println("<Arduino is ready>");
+  BTserial.begin(9600);
+  initializeParking();
+  lcd.begin(16, 2);
+  servoMotor.attach(9);
+  imprime_default();
+  servoMotor.write(90);          // Barrera cerrada
+}
+
+void loop() {
+  if (BTserial.available() > 0) {
+    recvWithStartEndMarkers();
+  }
+  if (newData) {
+    mainFunction();
+  }
+}
+
+// Procesa comandos IN (entrada) y OUT (salida)
+void mainFunction() {
+  newData = false;
+  
+  // Entrada de vehículo
+  if (receivedChars[0] == 'I' && receivedChars[1] == 'N') {
+    findEmpty();
+    char matricula[matriculaSize];
+    getMatriculafromBT_IN(matricula);
+    copyMatricula(matricula);
+    Serial.println(receivedChars);
+    printParkingStatus();
+    imprime_IN(matricula);
+    mover_barrera();
+  }
+  
+  // Salida de vehículo
+  if (receivedChars[0] == 'O' && receivedChars[1] == 'U') {
+    char matricula[matriculaSize];
+    getMatriculafromBT_OUT(matricula);
+    findposicionMatricula(matricula);
+    emptyposicion();
+    Serial.println(receivedChars);
+    printParkingStatus();
+    imprime_OUT(matricula);
+    mover_barrera();
+  }
+}
+
+// Lee caracteres entre < y > del Bluetooth
+void recvWithStartEndMarkers() {
+  static boolean recvInProgress = false;
+  static byte ndx = 0;
+  char startMarker = '<';
+  char endMarker = '>';
+  char rc;
+
+  if (BTserial.available() > 0) {
+    rc = BTserial.read();
+    if (recvInProgress == true) {
+      if (rc != endMarker) {
+        receivedChars[ndx] = rc;
+        ndx++;
+        if (ndx >= numChars) {
+          ndx = numChars - 1;
+        }
+      } else {
+        receivedChars[ndx] = '\0';  // Termina la cadena
+        recvInProgress = false;
+        ndx = 0;
+        newData = true;
+      }
+    } else if (rc == startMarker) {
+      recvInProgress = true;
+    }
+  }
+}
+
+// Marca todas las plazas como vacías
+void initializeParking() {
+  for (byte i = 0; i < parkingSize; i++) {
+    for (byte k = 0; k < matriculaSize - 1; k++) {
+      parking[i][k] = '-';
+    }
+    parking[i][matriculaSize - 1] = '\0';
+  }
+}
+
+// Busca primera plaza vacía
+void findEmpty() {
+  for (byte i = 0; i < parkingSize; i++) {
+    if (parking[i][0] == '-') {
+      posicion = i;
+      break;
+    }
+  }
+}
+
+// Guarda matrícula en la plaza
+void copyMatricula(char matricula[]) {
+  for (byte i = 0; i < matriculaSize; i++) {
+    parking[posicion][i] = matricula[i];
+  }
+}
+
+// Extrae matrícula del comando IN (salta "IN:")
+void getMatriculafromBT_IN(char matricula[]) {
+  for (byte i = 0; i < 7; i++) {
+    matricula[i] = receivedChars[i + 3];
+  }
+  matricula[7] = '\0';
+}
+
+// Extrae matrícula del comando OUT (salta "OUT:")
+void getMatriculafromBT_OUT(char matricula[]) {
+  for (byte i = 0; i < 7; i++) {
+    matricula[i] = receivedChars[i + 4];
+  }
+  matricula[7] = '\0';
+}
+
+// Busca en qué plaza está la matrícula
+void findposicionMatricula(char matricula[]) {
+  for (byte i = 0; i < parkingSize; i++) {
+    if (strcmp(parking[i], matricula) == 0) {
+      posicion = i;
+      break;
+    }
+  }
+}
+
+// Libera la plaza (llena con guiones)
+void emptyposicion() {
+  for (byte i = 0; i < matriculaSize - 1; i++) {
+    parking[posicion][i] = '-';
+  }
+  parking[posicion][matriculaSize - 1] = '\0';
+}
+
+// Imprime estado del parking (debug)
+void printParkingStatus() {
+  Serial.println("***********PARKING***********");
+  for (byte i = 0; i < parkingSize; i++) {
+    Serial.print("Posicion ");
+    Serial.print(i + 1);
+    Serial.print(": ");
+    Serial.println(parking[i]);
+  }
+}
+
+// Muestra bienvenida en LCD
+void imprime_IN(char matricula[]) {
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Hola ");
+  lcd.print(matricula);
+  lcd.setCursor(0, 1);
+  lcd.print("Plaza: ");
+  lcd.print(posicion + 1);
+}
+
+// Muestra despedida en LCD
+void imprime_OUT(char matricula[]) {
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Adios ");
+  lcd.print(matricula);
+  lcd.setCursor(0, 1);
+  lcd.print("Libera: ");
+  lcd.print(posicion + 1);
+}
+
+// Muestra mensaje inicial
+void imprime_default() {
+  lcd.clear();
+  lcd.setCursor(0, 0);
+  lcd.print("Bienvenido");
+  lcd.setCursor(0, 1);
+  lcd.print("Conectate BT");
+}
+
+// Abre la barrera y la cierra
+void mover_barrera() {
+  for (int pos = 90; pos >= 0; pos -= 1) {
+    servoMotor.write(pos);
+    delay(25);
+  }
+  delay(1500);                   // Espera con barrera abierta
+  for (int pos = 0; pos <= 90; pos += 1) {
+    servoMotor.write(pos);
+    delay(25);
+  }
+}
